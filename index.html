@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>体重记录</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 20px; max-width: 800px; margin: 0 auto; background: #f5f5f5; }
+        h1 { text-align: center; margin-bottom: 20px; color: #333; }
+        .card { background: white; border-radius: 12px; padding: 20px; margin-bottom: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .input-group { display: flex; gap: 10px; margin-bottom: 15px; }
+        input, button { padding: 12px; border: 1px solid #ddd; border-radius: 8px; font-size: 16px; }
+        input { flex: 1; }
+        button { cursor: pointer; background: #007bff; color: white; border: none; }
+        button:hover { background: #0056b3; }
+        button.secondary { background: #6c757d; }
+        button.secondary:hover { background: #545b62; }
+        button.danger { background: #dc3545; }
+        button.danger:hover { background: #c82333; }
+        .btn-group { display: flex; gap: 10px; flex-wrap: wrap; }
+        canvas { width: 100% !important; height: 300px !important; }
+        .stats { display: flex; justify-content: space-around; margin-bottom: 15px; }
+        .stat { text-align: center; }
+        .stat-value { font-size: 24px; font-weight: bold; color: #007bff; }
+        .stat-label { font-size: 12px; color: #666; }
+        .history-list { max-height: 300px; overflow-y: auto; }
+        .history-item { display: flex; justify-content: space-between; padding: 10px; border-bottom: 1px solid #eee; }
+        .history-item:last-child { border-bottom: none; }
+        .delete-btn { background: none; color: #dc3545; padding: 5px 10px; font-size: 14px; }
+        .delete-btn:hover { background: #dc3545; color: white; }
+        .unit { color: #666; font-size: 14px; }
+    </style>
+</head>
+<body>
+    <h1>体重记录</h1>
+
+    <div class="card">
+        <div class="stats">
+            <div class="stat">
+                <div class="stat-value" id="currentWeight">--</div>
+                <div class="stat-label">当前体重</div>
+            </div>
+            <div class="stat">
+                <div class="stat-value" id="startWeight">--</div>
+                <div class="stat-label">起始体重</div>
+            </div>
+            <div class="stat">
+                <div class="stat-value" id="totalChange">--</div>
+                <div class="stat-label">总变化</div>
+            </div>
+        </div>
+        <canvas id="chart"></canvas>
+    </div>
+
+    <div class="card">
+        <div class="input-group">
+            <input type="date" id="dateInput">
+            <input type="number" id="weightInput" step="0.1" placeholder="体重 (kg)">
+            <button onclick="addWeight()">添加</button>
+        </div>
+        <div class="btn-group">
+            <button class="secondary" onclick="exportData()">导出JSON</button>
+            <button class="secondary" onclick="importData()">导入JSON</button>
+            <input type="file" id="fileInput" accept=".json" style="display:none" onchange="handleFileImport(this)">
+            <button class="danger" onclick="clearAll()">清空数据</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-bottom: 10px;">历史记录</h3>
+        <div class="history-list" id="historyList"></div>
+    </div>
+
+    <script>
+        // IndexedDB 配置
+        const DB_NAME = 'WeightTracker';
+        const DB_VERSION = 1;
+        const STORE_NAME = 'weights';
+        let db;
+        let chart;
+
+        // 初始化 IndexedDB
+        function initDB() {
+            return new Promise((resolve, reject) => {
+                const request = indexedDB.open(DB_NAME, DB_VERSION);
+                request.onerror = () => reject(request.error);
+                request.onsuccess = () => {
+                    db = request.result;
+                    resolve(db);
+                };
+                request.onupgradeneeded = (event) => {
+                    const database = event.target.result;
+                    if (!database.objectStoreNames.contains(STORE_NAME)) {
+                        database.createObjectStore(STORE_NAME, { keyPath: 'date' });
+                    }
+                };
+            });
+        }
+
+        // 获取所有数据
+        async function getAllWeights() {
+            return new Promise((resolve, reject) => {
+                const transaction = db.transaction(STORE_NAME, 'readonly');
+                const store = transaction.objectStore(STORE_NAME);
+                const request = store.getAll();
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+        }
+
+        // 添加体重
+        async function addWeight() {
+            const date = document.getElementById('dateInput').value;
+            const weight = parseFloat(document.getElementById('weightInput').value);
+
+            if (!date || !weight) {
+                alert('请填写日期和体重');
+                return;
+            }
+
+            const transaction = db.transaction(STORE_NAME, 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            store.put({ date, weight, createdAt: Date.now() });
+
+            transaction.oncomplete = () => {
+                document.getElementById('weightInput').value = '';
+                loadData();
+            };
+        }
+
+        // 删除记录
+        async function deleteWeight(date) {
+            const transaction = db.transaction(STORE_NAME, 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            store.delete(date);
+            transaction.oncomplete = () => loadData();
+        }
+
+        // 清空所有数据
+        async function clearAll() {
+            if (!confirm('确定要清空所有数据吗？')) return;
+
+            const transaction = db.transaction(STORE_NAME, 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            store.clear();
+            transaction.oncomplete = () => loadData();
+        }
+
+        // 导出数据
+        async function exportData() {
+            const weights = await getAllWeights();
+            // 按日期排序
+            weights.sort((a, b) => new Date(a.date) - new Date(b.date));
+
+            const data = {
+                version: 1,
+                exportDate: new Date().toISOString(),
+                weights: weights.map(w => ({ date: w.date, weight: w.weight }))
+            };
+
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `weight_${new Date().toISOString().split('T')[0]}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        // 导入数据
+        async function importData() {
+            document.getElementById('fileInput').click();
+        }
+
+        function handleFileImport(input) {
+            const file = input.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                try {
+                    const data = JSON.parse(e.target.result);
+                    await importDataValidate(data);
+                } catch (err) {
+                    alert('文件格式错误');
+                }
+            };
+            reader.readAsText(file);
+            input.value = '';
+        }
+
+        async function importDataValidate(data) {
+            if (!data.weights || !Array.isArray(data.weights)) {
+                alert('文件格式错误：缺少weights数组');
+                return;
+            }
+
+            const transaction = db.transaction(STORE_NAME, 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+
+            let count = 0;
+            for (const item of data.weights) {
+                if (item.date && typeof item.weight === 'number') {
+                    store.put({
+                        date: item.date,
+                        weight: item.weight,
+                        createdAt: Date.now()
+                    });
+                    count++;
+                }
+            }
+
+            transaction.oncomplete = () => {
+                alert(`成功导入 ${count} 条记录`);
+                loadData();
+            };
+        }
+
+        // 加载数据并更新界面
+        async function loadData() {
+            const weights = await getAllWeights();
+            // 按日期排序
+            weights.sort((a, b) => new Date(a.date) - new Date(b.date));
+
+            updateChart(weights);
+            updateStats(weights);
+            updateHistory(weights);
+        }
+
+        function updateChart(weights) {
+            const ctx = document.getElementById('chart').getContext('2d');
+
+            if (chart) chart.destroy();
+
+            const labels = weights.map(w => w.date);
+            const data = weights.map(w => w.weight);
+
+            chart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels,
+                    datasets: [{
+                        label: '体重 (kg)',
+                        data,
+                        borderColor: '#007bff',
+                        backgroundColor: 'rgba(0, 123, 255, 0.1)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 4,
+                        pointHoverRadius: 6
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: false
+                        }
+                    }
+                }
+            });
+        }
+
+        function updateStats(weights) {
+            if (weights.length === 0) {
+                document.getElementById('currentWeight').textContent = '--';
+                document.getElementById('startWeight').textContent = '--';
+                document.getElementById('totalChange').textContent = '--';
+                return;
+            }
+
+            const current = weights[weights.length - 1].weight;
+            const start = weights[0].weight;
+            const change = (current - start).toFixed(1);
+
+            document.getElementById('currentWeight').textContent = current;
+            document.getElementById('startWeight').textContent = start;
+            document.getElementById('totalChange').textContent = (change > 0 ? '+' : '') + change + ' kg';
+        }
+
+        function updateHistory(weights) {
+            const list = document.getElementById('historyList');
+            // 倒序显示
+            list.innerHTML = weights.reverse().map(w => `
+                <div class="history-item">
+                    <span>${w.date} <span class="unit">${w.weight} kg</span></span>
+                    <button class="delete-btn" onclick="deleteWeight('${w.date}')">删除</button>
+                </div>
+            `).join('');
+        }
+
+        // 初始化
+        window.onload = async () => {
+            // 设置默认日期为今天
+            document.getElementById('dateInput').value = new Date().toISOString().split('T')[0];
+
+            await initDB();
+            loadData();
+        };
+    </script>
+</body>
+</html>
